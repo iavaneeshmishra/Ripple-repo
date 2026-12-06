@@ -74,7 +74,7 @@ for how the three implementations are kept in sync and
 
 ## Status
 
-**Released v1.0.0** (2026-09-07).  Internet-free, E2E-encrypted Bluetooth LE
+**Released v1.0.2** (2026-12-06).  Internet-free, E2E-encrypted Bluetooth LE
 mesh messenger for Android and iOS.
 
 - Download the latest build from [Releases](../../releases).

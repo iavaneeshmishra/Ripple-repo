@@ -26,10 +26,10 @@ needs no signing certificate; Apple signing and certification are only needed
 for a future iOS distribution.
 
 1. Start from a clean, reviewed `master` commit. Pick a SemVer tag such as
-   `v1.0.1`.
+   `v1.0.2`.
 2. Set Android's monotonically increasing `versionCode` and user-visible
    `versionName` in `android/app/build.gradle.kts`. For this release they are
-   `2` and `1.0.1`. Do not bump the iOS `Info.plist` version or build number;
+   `3` and `1.0.2`. Do not bump the iOS `Info.plist` version or build number;
    this release does not distribute an iOS app.
 3. Run the release checks and prove all shared protocol vectors are unchanged:
 
@@ -48,8 +48,8 @@ for a future iOS distribution.
    ```bash
    git pull --ff-only origin master
    git status --short                         # must print nothing
-   git tag -a v1.0.1 -m "Ripple v1.0.1"
-   git push origin v1.0.1
+   git tag -a v1.0.2 -m "Ripple v1.0.2"
+   git push origin v1.0.2
    ```
 
 For every `v*` tag, `.github/workflows/release.yml` runs protocol conformance
