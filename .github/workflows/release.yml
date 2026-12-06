@@ -335,14 +335,14 @@ jobs:
                 echo "Refusing to convert an already-published stable release into a pre-release." >&2
                 exit 1
               fi
-              gh release edit "$TAG" --title "$title" --notes-file release-notes.md --draft=false --prerelease
+              gh release edit "$TAG" --title "$title" --notes-file release-notes.md --prerelease
             fi
           elif [[ "$channel" == "stable" ]]; then
             gh release create "$TAG" --verify-tag --draft \
               --title "$title" \
               --notes-file release-notes.md
           else
-            gh release create "$TAG" --verify-tag --prerelease \
+            gh release create "$TAG" --verify-tag --prerelease --draft \
               --title "$title" \
               --notes-file release-notes.md
           fi
@@ -385,6 +385,12 @@ jobs:
           if ! diff -u expected-release-assets.txt actual-release-assets.txt; then
             echo "Published release assets do not match the validated asset set." >&2
             exit 1
+          fi
+
+          if [[ "$channel" == "prerelease" ]]; then
+            # Publish only after assets are uploaded and verified: immutable
+            # releases reject asset changes (HTTP 422) once published.
+            gh release edit "$TAG" --draft=false
           fi
 
           final_state=$(gh release view "$TAG" --json isDraft,isPrerelease)
