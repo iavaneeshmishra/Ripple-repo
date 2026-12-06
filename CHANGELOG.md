@@ -3,7 +3,10 @@
 All notable changes to Ripple are documented here.  Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [1.0.2] — 2026-12-06
+
+Security hardening release on top of 1.0.1 (versionCode 3). The wire protocol
+remains v1 and stays compatible with v1.0.0/v1.0.1 nodes.
 
 ### Security
 

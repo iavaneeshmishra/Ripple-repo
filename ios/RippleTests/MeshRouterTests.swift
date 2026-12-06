@@ -186,7 +186,9 @@ final class MeshRouterTests: XCTestCase {
 
         // Regression (v1.0.1 loophole): once the seen entry expires, the replayed
         // frame is rejected outright by the past-skew bound instead of redelivered.
-        now = now.addingTimeInterval(2)
+        // The factory stamps packets with the real build clock, so jump a minute
+        // past the bound — a +2 ms jump could straddle it depending on setup time.
+        now = now.addingTimeInterval(60_001)
         b.router.onReceive(linkFromA, bytes); net.settle()
         XCTAssertEqual(b.inbox.filter { $0.messageId == packet.messageId }.count, 1)
     }
@@ -278,7 +280,10 @@ final class MeshRouterTests: XCTestCase {
         XCTAssertEqual(b.inbox.filter { $0.messageId == packet.messageId }.count, 1)
         XCTAssertTrue(b.router.relayStoreSnapshot().contains { $0.packet.messageId == packet.messageId })
 
-        now = now.addingTimeInterval(MeshProtocol.seenTTL + 1)
+        // The seen entry and the 72 h relay entry have both expired by now; the
+        // past-skew bound rejects the replay (the packet timestamp is the real
+        // build clock, so keep a comfortable margin past the bound).
+        now = now.addingTimeInterval(MeshProtocol.seenTTL + 60_000)
         b.router.onReceive(linkFromA, bytes); net.settle()
         XCTAssertEqual(b.inbox.filter { $0.messageId == packet.messageId }.count, 1)
     }
