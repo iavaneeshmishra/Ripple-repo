@@ -169,7 +169,7 @@ class MeshRouterTest {
         assertFalse(b.inbox.any { it.text == "beyond future skew" })
     }
 
-    @Test fun `seen cache suppresses retries for 24 hours then expires`() {
+    @Test fun `seen cache suppresses retries; replays past the 96 h window are rejected`() {
         var now = System.currentTimeMillis()
         val net = Net()
         val a = Node("A", net)
@@ -186,9 +186,61 @@ class MeshRouterTest {
         b.router.onReceive(linkFromA, bytes); net.settle()
         assertEquals(1, b.inbox.count { it.messageId.contentEquals(packet.messageId) })
 
+        // Regression (v1.0.1 loophole): once the seen entry expires, the replayed
+        // frame is rejected outright by the past-skew bound instead of redelivered.
         now += 2
         b.router.onReceive(linkFromA, bytes); net.settle()
-        assertEquals(2, b.inbox.count { it.messageId.contentEquals(packet.messageId) })
+        assertEquals(1, b.inbox.count { it.messageId.contentEquals(packet.messageId) })
+    }
+
+    @Test fun `packets at or older than the past-skew bound are rejected`() {
+        var now = System.currentTimeMillis()
+        val net = Net()
+        val a = Node("A", net); val b = Node("B", net, clock = { now })
+        link(a, b); net.settle()
+        val linkFromA = b.links.first { it.remote === a }
+
+        fun send(ts: Long, text: String) {
+            val p = PacketFactory.build(a.router.identity, PacketType.MESSAGE, text.toByteArray(Charsets.UTF_8), timestamp = ts)
+            b.router.onReceive(linkFromA, p.encode())
+        }
+        send(now - Protocol.MAX_PAST_SKEW_MS + 1, "just inside")   // last legal millisecond: accepted
+        send(now - Protocol.MAX_PAST_SKEW_MS, "exactly at bound")  // rejected (replay of a captured frame)
+        send(now - Protocol.MAX_PAST_SKEW_MS - 1, "way too old")
+        net.settle()
+        assertTrue(b.inbox.any { it.text == "just inside" })
+        assertFalse(b.inbox.any { it.text == "exactly at bound" })
+        assertFalse(b.inbox.any { it.text == "way too old" })
+    }
+
+    @Test fun `an announce cannot swap the key of a known node id (TOFU pin)`() {
+        val net = Net()
+        val a = Node("A", net); val b = Node("B", net)
+        // First-seen-wins: B's peer table already maps A's id to a different key
+        // (the outcome of a truncated-hash collision or a poisoned table).
+        val other = Identity.generate()
+        b.router.importPeers(listOf(Peer(a.router.selfId, other.publicKey, other.publicKeyWire, "imposter", 0L, 1)))
+        link(a, b); net.settle()
+        val kept = b.router.peer(a.router.selfId)
+        assertTrue(kept != null && kept.publicKeyWire.contentEquals(other.publicKeyWire))
+    }
+
+    @Test fun `peer hop count follows the latest announce, not the minimum`() {
+        val net = Net()
+        val a = Node("A", net); val b = Node("B", net)
+        link(a, b); net.settle()
+        assertEquals(1, b.router.peer(a.router.selfId)!!.hops)
+
+        // A later ANNOUNCE with ttl 5 implies 3 hops via this sender; latest wins.
+        val late = PacketFactory.announce(a.router.identity, "A").withTtl(5)
+        b.router.onReceive(b.links.first { it.remote === a }, late.encode())
+        net.settle()
+        assertEquals(3, b.router.peer(a.router.selfId)!!.hops)
+
+        // …and a fresh direct ANNOUNCE moves it back to 1.
+        a.router.setDisplayName("A")
+        net.settle()
+        assertEquals(1, b.router.peer(a.router.selfId)!!.hops)
     }
 
     @Test fun `live relay entry suppresses duplicates after seen cache expires`() {

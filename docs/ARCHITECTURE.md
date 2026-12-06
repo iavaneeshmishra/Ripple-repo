@@ -97,8 +97,10 @@ verify the needed migration before release.
   mesh but is *not* collision-proof against a determined attacker; the Settings
   screen exposes the full id so users can compare it out-of-band.
 * Known trade-offs (v1): the same key is used for signing and ECDH; no forward
-  secrecy across messages beyond per-message ephemeral keys; no replay protection
-  beyond the 24 h seen cache; metadata (who talks to whom) is visible to relays.
+  secrecy across messages beyond per-message ephemeral keys; replay protection
+  is per-node state only (96 h seen cache plus a 96 h past-timestamp bound —
+  a frame first observed inside that window is still accepted once);
+  metadata (who talks to whom) is visible to relays.
 
 ## Diagnostics and the simulated neighbourhood
 

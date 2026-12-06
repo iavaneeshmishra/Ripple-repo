@@ -116,15 +116,18 @@ class MeshRouter {
       }
     }
     // Store-and-forward replay only for entries whose fixed deadline is still live.
+    // deliveredTo is keyed by link (not by peer): a link misidentified via a
+    // replayed ANNOUNCE (ttl is unsigned, so hops can be spoofed) must not mark
+    // the real peer as delivered and starve it of its queued messages.
     const peerId = Buffer.from(peerHex, 'hex');
     const now = Date.now();
     for (const entry of this.relayStore.values()) {
-      if (entry.expiresAt <= now || entry.deliveredTo.has(peerHex)) continue;
+      if (entry.expiresAt <= now || entry.deliveredTo.has(link)) continue;
       const dest = entry.packet.destination;
       const isForPeer = dest.equals(peerId), isBroadcast = dest.equals(R.BROADCAST_ID);
       const unknownDest = !isBroadcast && !this.peers.has(dest.toString('hex'));
       if (isForPeer || isBroadcast || unknownDest) {
-        entry.deliveredTo.add(peerHex);
+        entry.deliveredTo.add(link);
         this.delegate.send(link, R.encode(entry.packet));
       }
     }
@@ -136,6 +139,10 @@ class MeshRouter {
     let p; try { p = R.decode(bytes); } catch { return; }
     const timestamp = Number(p.timestamp);
     if (!Number.isSafeInteger(timestamp) || timestamp < 0 || timestamp > now + this.futureSkewMs) return;
+    // Replay hardening: reject packets older than the past-skew bound (96 h).
+    // Legitimate store-and-forward age is at most the 72 h relay retention plus
+    // 24 h of sender clock error; anything older is a replay of a captured packet.
+    if (timestamp <= now - R.MAX_PAST_SKEW_MS) return;
     if (p.type === R.PacketType.ACK && (p.destination.equals(R.BROADCAST_ID) || p.payload.length !== 16)) return;
     const idHex = p.messageId.toString('hex');
     this._pruneSeen(now);
@@ -150,9 +157,17 @@ class MeshRouter {
       const publicKey = R.publicKeyFromWire(ann.publicKeyWire);
       if (!R.verify(publicKey, R.encodeUnsigned(p), p.signature)) return;
       const srcHex = p.source.toString('hex');
-      const hops = R.MAX_TTL - p.ttl + 1;
       const prev = this.peers.get(srcHex);
-      this.peers.set(srcHex, { publicKey, publicKeyWire: ann.publicKeyWire, name: ann.name, lastSeen: now, hops: prev ? Math.min(prev.hops, hops) : hops });
+      // v1 has no key rotation: the key for a node id never changes (the id is
+      // SHA-256(key)[0:8]). An ANNOUNCE claiming a different key for a known id
+      // is a truncated-hash collision or a poisoned peer table — refuse it and
+      // keep the first-seen key (TOFU). Rotation (ROADMAP 2.2) must revisit this.
+      if (prev && !prev.publicKeyWire.equals(ann.publicKeyWire)) { this._relay(p, link); return; }
+      const hops = R.MAX_TTL - p.ttl + 1;
+      // Record the latest observed hop count, not the minimum: min() would let
+      // a single spoofed hops=1 claim (ttl is unsigned) pin the peer as a direct
+      // neighbour forever, even after it moves away.
+      this.peers.set(srcHex, { publicKey, publicKeyWire: ann.publicKeyWire, name: ann.name, lastSeen: now, hops });
       if (!link.peerHex && hops === 1) { link.peerHex = srcHex; this._onLinkIdentified(link, srcHex); }
       this._relay(p, link);
       return;
@@ -221,7 +236,7 @@ class MeshRouter {
     const idHex = p.messageId.toString('hex');
     for (const link of this.delegate.links()) {
       if (link === exceptLink) continue;
-      if (link.peerHex) this.relayStore.get(idHex)?.deliveredTo.add(link.peerHex);
+      this.relayStore.get(idHex)?.deliveredTo.add(link);
       this.delegate.send(link, bytes);
     }
   }
@@ -229,7 +244,7 @@ class MeshRouter {
   _store(p, fromLink) {
     if (p.type === R.PacketType.ANNOUNCE) return; // announces are refreshed per link, never replayed
     const deliveredTo = new Set();
-    if (fromLink?.peerHex) deliveredTo.add(fromLink.peerHex);
+    if (fromLink) deliveredTo.add(fromLink);
     this.relayStore.set(p.messageId.toString('hex'), { packet: p, expiresAt: Date.now() + this.relayRetentionMs, deliveredTo });
     while (this.relayStore.size > this.maxRelay) this.relayStore.delete(this.relayStore.keys().next().value);
   }

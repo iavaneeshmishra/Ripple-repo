@@ -15,8 +15,14 @@ const MAX_PACKET = HEADER_SIZE + MAX_PAYLOAD + SIGNATURE_SIZE;
 const MAX_REASSEMBLY_STREAMS = 8;
 const MAX_REASSEMBLY_BYTES = 32 * 1024;
 const REASSEMBLY_TTL_MS = 10_000;
-const SEEN_TTL_MS = 24 * 3600 * 1000;
+// Replay hardening (security audit 1.0.1): the seen cache must outlive the
+// relay store (72 h) plus clock skew (24 h), and packets older than this are
+// rejected outright. Previously the seen cache expired after 24 h while the
+// relay store lived for 72 h, so a captured packet could be replayed once the
+// seen entry expired and the relay entry had been evicted by capacity pressure.
+const SEEN_TTL_MS = 96 * 3600 * 1000;
 const MAX_FUTURE_SKEW_MS = 24 * 3600 * 1000;
+const MAX_PAST_SKEW_MS = 96 * 3600 * 1000;
 const HKDF_INFO = Buffer.from('ripple/v1/msg', 'utf8');
 const BROADCAST_ID = Buffer.alloc(8, 0);
 
@@ -427,7 +433,7 @@ class Reassembler {
 module.exports = {
   VERSION, MAX_TTL, MAX_PAYLOAD, HEADER_SIZE, SIGNATURE_SIZE, MAX_PACKET,
   MAX_REASSEMBLY_STREAMS, MAX_REASSEMBLY_BYTES, REASSEMBLY_TTL_MS,
-  SEEN_TTL_MS, MAX_FUTURE_SKEW_MS,
+  SEEN_TTL_MS, MAX_FUTURE_SKEW_MS, MAX_PAST_SKEW_MS,
   BROADCAST_ID, PacketType, Flags,
   MAX_SOS_TEXT, SOS_FLAG_HAS_LOCATION, BatteryProfile, RELAY_RETENTION_MS, relaysOrdinary,
   generateIdentity, identityFromPrivateScalar, publicKeyWire, publicKeyFromWire, nodeIdFromPublicKey, formatNodeId,

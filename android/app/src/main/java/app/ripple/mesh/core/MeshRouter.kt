@@ -73,7 +73,11 @@ class MeshRouter(
     @Volatile var displayName: String = displayName
         private set
 
-    private class RelayEntry(val packet: Packet, val expiresAt: Long) { val deliveredTo = HashSet<String>() }
+    private class RelayEntry(val packet: Packet, val expiresAt: Long) {
+        // Keyed by Link id (not peer id): a link misidentified via a replayed
+        // ANNOUNCE must not mark the real peer as delivered and starve it.
+        val deliveredTo = HashSet<String>()
+    }
 
     private val lock = ReentrantLock()
     private val log = EventLog.global
@@ -184,13 +188,13 @@ class MeshRouter(
         val now = clock()
         var replayed = 0
         for (entry in relayStore.values) {
-            if (entry.expiresAt <= now || peerHex in entry.deliveredTo) continue
+            if (entry.expiresAt <= now || link.id in entry.deliveredTo) continue
             val dest = entry.packet.destination
             val forPeer = dest.hex == peerId.hex
             val isBroadcast = dest.isBroadcast
             val unknownDest = !isBroadcast && !peers.containsKey(dest.hex)
             if (forPeer || isBroadcast || unknownDest) {
-                entry.deliveredTo.add(peerHex)
+                entry.deliveredTo.add(link.id)
                 link.send(entry.packet.encode())
                 replayed++
             }
@@ -204,6 +208,9 @@ class MeshRouter(
         val p = try { Packet.decode(bytes) } catch (_: Exception) { return }
         val now = clock()
         if (p.timestamp < 0L || p.timestamp > now + Protocol.MAX_FUTURE_SKEW_MS) return
+        // Replay hardening: reject frames at or older than the past-skew bound
+        // (seen entries purge at >= the same bound, so no boundary instant is open).
+        if (p.timestamp <= now - Protocol.MAX_PAST_SKEW_MS) return
         if (p.type == PacketType.ACK && (p.destination.isBroadcast || p.payload.size != Protocol.MESSAGE_ID_SIZE)) return
         purgeExpiredSeen(now)
         if (seen.containsKey(p.messageIdHex) || relayStore[p.messageIdHex]?.expiresAt?.let { it > now } == true) return
@@ -260,8 +267,20 @@ class MeshRouter(
 
         val hops = Protocol.MAX_TTL - p.ttl + 1
         val prev = peers[p.source.hex]
+        // v1 has no key rotation: the key for a node id never changes (the id is
+        // SHA-256(key)[0:8]). An ANNOUNCE claiming a different key for a known id
+        // is a truncated-hash collision or a poisoned peer table — refuse it and
+        // keep the first-seen key (TOFU). Rotation (ROADMAP 2.2) must revisit this.
+        if (prev != null && !prev.publicKeyWire.contentEquals(ann.publicKeyWire)) {
+            log.w("router", "refused key change for known peer ${p.source.short} (collision or spoof)")
+            relay(p, link)
+            return
+        }
         if (prev == null) log.i("router", "new peer ${ann.name} (${p.source.short}) at $hops hop(s)")
-        peers[p.source.hex] = Peer(p.source, publicKey, ann.publicKeyWire, ann.name, now, if (prev != null) minOf(prev.hops, hops) else hops)
+        // Record the latest observed hop count, not the minimum: min() would let
+        // a single spoofed hops=1 claim (ttl is unsigned) pin the peer as a direct
+        // neighbour forever, even after it moves away.
+        peers[p.source.hex] = Peer(p.source, publicKey, ann.publicKeyWire, ann.name, now, hops)
         listener.onPeersChanged(peers.values.toList())
 
         if (link.peerHex == null && hops == 1) {
@@ -307,7 +326,7 @@ class MeshRouter(
         val entry = relayStore[p.messageIdHex]
         for (link in links.values) {
             if (link === except) continue
-            link.peerHex?.let { entry?.deliveredTo?.add(it) }
+            entry?.deliveredTo?.add(link.id)
             link.send(bytes)
         }
     }
@@ -315,7 +334,7 @@ class MeshRouter(
     private fun store(p: Packet, fromLink: Link?) {
         if (p.type == PacketType.ANNOUNCE) return
         val entry = RelayEntry(p, clock() + Protocol.RELAY_TTL_MS)
-        fromLink?.peerHex?.let { entry.deliveredTo.add(it) }
+        if (fromLink != null) entry.deliveredTo.add(fromLink.id)
         relayStore[p.messageIdHex] = entry
     }
 

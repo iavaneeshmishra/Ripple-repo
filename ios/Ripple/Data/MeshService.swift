@@ -69,6 +69,8 @@ final class MeshService: ObservableObject, RouterListener {
         displayName = name
         router = MeshRouter(identity: identity, displayName: name, listener: nil)
         router.listener = self
+        // Per-source broadcast/SOS flood cap (direct E2E is never throttled).
+        router.setInboundRateLimit(max: 30, windowMs: 60_000)
         Self.log.info("identity \(identity.nodeId.display)")
         eventLog.i("service", "started; node \(identity.nodeId.display); iOS \(UIDevice.current.systemVersion); \(UIDevice.current.model)")
 

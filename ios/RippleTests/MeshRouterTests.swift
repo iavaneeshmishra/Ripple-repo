@@ -167,7 +167,7 @@ final class MeshRouterTests: XCTestCase {
         XCTAssertFalse(b.inbox.contains { $0.text == "beyond future skew" })
     }
 
-    func testSeenCacheSuppressesRetriesFor24HoursThenExpires() throws {
+    func testSeenCacheSuppressesRetriesAndRejectsReplaysPastWindow() throws {
         let net = Net()
         var now = Date()
         let a = Node("A"), b = Node("B", now: { now })
@@ -184,9 +184,64 @@ final class MeshRouterTests: XCTestCase {
         b.router.onReceive(linkFromA, bytes); net.settle()
         XCTAssertEqual(b.inbox.filter { $0.messageId == packet.messageId }.count, 1)
 
+        // Regression (v1.0.1 loophole): once the seen entry expires, the replayed
+        // frame is rejected outright by the past-skew bound instead of redelivered.
         now = now.addingTimeInterval(2)
         b.router.onReceive(linkFromA, bytes); net.settle()
-        XCTAssertEqual(b.inbox.filter { $0.messageId == packet.messageId }.count, 2)
+        XCTAssertEqual(b.inbox.filter { $0.messageId == packet.messageId }.count, 1)
+    }
+
+    func testPacketsAtOrOlderThanPastSkewBoundAreRejected() throws {
+        let net = Net()
+        let now = Date()
+        let a = Node("A"), b = Node("B", now: { now })
+        Self.link(a, b, net: net); net.settle()
+        let linkFromA = b.links.first { $0.remote === a }!
+
+        func send(_ ts: Date, _ text: String) throws {
+            let p = try PacketFactory.build(a.router.identity, type: .message, payload: Data(text.utf8),
+                                            timestamp: UInt64(ts.timeIntervalSince1970 * 1000))
+            b.router.onReceive(linkFromA, p.encode())
+        }
+        try send(now.addingTimeInterval(-MeshProtocol.maxPastSkew + 1), "just inside")   // last legal ms: accepted
+        try send(now.addingTimeInterval(-MeshProtocol.maxPastSkew), "exactly at bound")  // rejected
+        try send(now.addingTimeInterval(-MeshProtocol.maxPastSkew - 1), "way too old")
+        net.settle()
+        XCTAssertTrue(b.inbox.contains { $0.text == "just inside" })
+        XCTAssertFalse(b.inbox.contains { $0.text == "exactly at bound" })
+        XCTAssertFalse(b.inbox.contains { $0.text == "way too old" })
+    }
+
+    func testAnnounceCannotSwapKeyOfKnownNodeId() throws {
+        let net = Net()
+        let a = Node("A"), b = Node("B")
+        // First-seen-wins: B's peer table already maps A's id to a different key
+        // (the outcome of a truncated-hash collision or a poisoned table).
+        let other = Identity.generate()
+        b.router.importPeers([Peer(nodeId: a.router.selfId, publicKey: other.signing.publicKey,
+                                   publicKeyWire: other.publicKeyWire, name: "imposter",
+                                   lastSeen: Date(timeIntervalSince1970: 0), hops: 1)])
+        Self.link(a, b, net: net); net.settle()
+        let kept = b.router.peer(a.router.selfId)
+        XCTAssertEqual(kept?.publicKeyWire, other.publicKeyWire)
+    }
+
+    func testPeerHopCountFollowsLatestAnnounceNotMinimum() throws {
+        let net = Net()
+        let a = Node("A"), b = Node("B")
+        Self.link(a, b, net: net); net.settle()
+        XCTAssertEqual(b.router.peer(a.router.selfId)?.hops, 1)
+
+        // A later ANNOUNCE with ttl 5 implies 3 hops via this sender; latest wins.
+        let late = try PacketFactory.announce(a.router.identity, name: "A").withTTL(5)
+        b.router.onReceive(b.links.first { $0.remote === a }!, late.encode())
+        net.settle()
+        XCTAssertEqual(b.router.peer(a.router.selfId)?.hops, 3)
+
+        // …and a fresh direct ANNOUNCE moves it back to 1.
+        a.router.setDisplayName("A")
+        net.settle()
+        XCTAssertEqual(b.router.peer(a.router.selfId)?.hops, 1)
     }
 
     func testRelayExpirySurvivesSnapshotAndRestoreWithoutExtension() throws {

@@ -18,8 +18,15 @@ object Protocol {
     const val MESSAGE_ID_SIZE = 16
     val HKDF_INFO: ByteArray = "ripple/v1/msg".toByteArray(Charsets.UTF_8)
 
-    const val SEEN_TTL_MS = 24L * 3600 * 1000
+    // Replay hardening: seen-cache retention must exceed the 72 h relay-store
+    // window, otherwise a captured packet can be replayed after its seen entry
+    // expires (or after relay-store eviction) even though the sender's node id
+    // and signature still validate. 96 h = 72 h max store-and-forward age + 24 h.
+    const val SEEN_TTL_MS = 96L * 3600 * 1000
     const val MAX_FUTURE_SKEW_MS = 24L * 3600 * 1000
+    // Packets older than this are rejected outright (replay of a long-captured
+    // frame). Legitimate age is at most 72 h relay + 24 h sender clock error.
+    const val MAX_PAST_SKEW_MS = 96L * 3600 * 1000
     // Relay-store expiry is a maximum retention age; capacity pressure can evict earlier.
     const val RELAY_TTL_MS = 72L * 3600 * 1000
     const val REASSEMBLY_TTL_MS = 10_000L

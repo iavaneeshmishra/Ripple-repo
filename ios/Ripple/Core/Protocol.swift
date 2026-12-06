@@ -16,8 +16,14 @@ enum MeshProtocol {
     static let messageIdSize = 16
     static let hkdfInfo = Data("ripple/v1/msg".utf8)
 
-    static let seenTTL: TimeInterval = 24 * 3600
+    // Replay hardening: seen-cache retention must exceed the 72 h relay-store
+    // window, otherwise a captured packet can be replayed after its seen entry
+    // expires (or after relay-store eviction). 96 h = 72 h + 24 h sender skew.
+    static let seenTTL: TimeInterval = 96 * 3600
     static let maxFutureSkew: TimeInterval = 24 * 3600
+    // Packets older than this are rejected outright (replay of a long-captured
+    // frame). Legitimate age is at most 72 h relay + 24 h sender clock error.
+    static let maxPastSkew: TimeInterval = 96 * 3600
     // Relay-store expiry is a maximum retention age; capacity pressure can evict earlier.
     static let relayTTL: TimeInterval = 72 * 3600
     static let reassemblyTTL: TimeInterval = 10

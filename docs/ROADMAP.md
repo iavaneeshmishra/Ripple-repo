@@ -49,8 +49,9 @@ vectors, Android & iOS builds green in CI.
 
 Known v1 trade-offs (from `docs/ARCHITECTURE.md § Security`) that 2.0 must
 retire: shared signing/ECDH key, no forward secrecy, replay protection limited
-to the 24 h seen cache, metadata visible to relays, 8-byte node IDs, no key
-rotation/revocation. Field testing on real hardware has not happened yet.
+to per-node state (96 h seen cache + past-timestamp bound), metadata visible
+to relays, 8-byte node IDs, no key rotation/revocation. Field testing on real
+hardware has not happened yet.
 
 ---
 
