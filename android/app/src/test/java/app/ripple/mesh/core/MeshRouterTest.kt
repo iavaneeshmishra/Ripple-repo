@@ -169,7 +169,7 @@ class MeshRouterTest {
         assertFalse(b.inbox.any { it.text == "beyond future skew" })
     }
 
-    @Test fun `seen cache suppresses retries; replays past the 96 h window are rejected`() {
+    @Test fun `seen cache suppresses retries and rejects replays past the 96 h window`() {
         var now = System.currentTimeMillis()
         val net = Net()
         val a = Node("A", net)
