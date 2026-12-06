@@ -363,7 +363,21 @@ jobs:
           done
 
           mapfile -d '' assets < <(find release-assets -maxdepth 1 -type f -print0 | sort -z)
-          gh release upload "$TAG" "${assets[@]}" --clobber
+          # Upload with bounded retries; surface gh's exact error as an
+          # annotation (step logs may be unreachable through the API).
+          upload_log=""
+          for attempt in 1 2 3; do
+            if upload_log=$(gh release upload "$TAG" "${assets[@]}" --clobber 2>&1 | tr "\n" " "); then
+              upload_log=""
+              break
+            fi
+            echo "upload attempt $attempt failed: $upload_log"
+            sleep $((attempt * 5))
+          done
+          if [[ -n "$upload_log" ]]; then
+            echo "::error::gh-release-upload-failed :: $upload_log"
+            exit 1
+          fi
 
           mapfile -t final_assets < <(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)
           printf '%s\n' "${expected_assets[@]}" > expected-release-assets.txt
