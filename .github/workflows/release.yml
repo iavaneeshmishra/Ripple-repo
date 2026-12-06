@@ -302,7 +302,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          # Surface the exact failing command as an annotation (step logs are
+          # not always retrievable through the API); keeps CI debuggable.
+          trap "echo ::error::publish-failed line=\$LINENO cmd=\$BASH_COMMAND" ERR
           if [[ "$TAG" == *-* ]]; then
             channel=prerelease
             title="Ripple $TAG"
