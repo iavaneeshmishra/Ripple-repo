@@ -223,13 +223,15 @@ final class MeshRouter {
         let t = now()
         var replayed = 0
         defer { if replayed > 0 { log.i("router", "replayed \(replayed) stored packet(s) to \(peerHex.suffix(4))") } }
+        // deliveredTo is keyed by link id (not by peer id): a link misidentified
+        // via a replayed ANNOUNCE must not mark the real peer as delivered.
         for key in relayOrder {
-            guard let entry = relayStore[key], entry.expiresAt > t, !entry.deliveredTo.contains(peerHex) else { continue }
+            guard let entry = relayStore[key], entry.expiresAt > t, !entry.deliveredTo.contains(link.id) else { continue }
             let dest = entry.packet.destination
             let forPeer = dest.hex == peerHex
             let unknownDest = !dest.isBroadcast && peers[dest.hex] == nil
             if forPeer || dest.isBroadcast || unknownDest {
-                entry.deliveredTo.insert(peerHex)
+                entry.deliveredTo.insert(link.id)
                 link.send(entry.packet.encode())
                 replayed += 1
             }
@@ -246,6 +248,9 @@ final class MeshRouter {
         guard let p = try? Packet.decode(bytes) else { return }
         let t = now()
         if Double(p.timestamp) / 1000 > t.timeIntervalSince1970 + MeshProtocol.maxFutureSkew { return }
+        // Replay hardening: reject frames at or older than the past-skew bound
+        // (seen entries purge at >= the same bound, so no boundary instant is open).
+        if Double(p.timestamp) / 1000 <= t.timeIntervalSince1970 - MeshProtocol.maxPastSkew { return }
         if p.type == .ack && (p.destination.isBroadcast || p.payload.count != MeshProtocol.messageIdSize) { return }
         purgeExpiredSeen(at: t)
         if seen[p.messageIdHex] != nil || (relayStore[p.messageIdHex]?.expiresAt ?? .distantPast) > t { return }
@@ -309,8 +314,19 @@ final class MeshRouter {
 
         let hops = Int(MeshProtocol.maxTTL) - Int(p.ttl) + 1
         let prev = peers[p.source.hex]
+        // v1 has no key rotation: the key for a node id never changes (the id is
+        // SHA-256(key)[0:8]). An ANNOUNCE claiming a different key for a known id
+        // is a truncated-hash collision or a poisoned peer table — refuse it and
+        // keep the first-seen key (TOFU). Rotation (ROADMAP 2.2) must revisit this.
+        if let prev, prev.publicKeyWire != ann.publicKeyWire {
+            log.w("router", "refused key change for known peer \(p.source.short) (collision or spoof)")
+            relay(p, from: link)
+            return
+        }
         if prev == nil { log.i("router", "new peer \(ann.name) (\(p.source.short)) at \(hops) hop(s)") }
-        peers[p.source.hex] = Peer(nodeId: p.source, publicKey: key, publicKeyWire: ann.publicKeyWire, name: ann.name, lastSeen: t, hops: prev.map { min($0.hops, hops) } ?? hops)
+        // Latest observed hop count, not the minimum: min() would let a spoofed
+        // hops=1 claim (ttl is unsigned) pin the peer as a direct neighbour.
+        peers[p.source.hex] = Peer(nodeId: p.source, publicKey: key, publicKeyWire: ann.publicKeyWire, name: ann.name, lastSeen: t, hops: hops)
         listener?.router(self, peersDidChange: Array(peers.values))
 
         if link.peerHex == nil && hops == 1 {
@@ -364,7 +380,7 @@ final class MeshRouter {
         let entry = relayStore[p.messageIdHex]
         for id in linkOrder {
             guard let link = links[id], link !== except else { continue }
-            if let ph = link.peerHex { entry?.deliveredTo.insert(ph) }
+            entry?.deliveredTo.insert(id)
             link.send(bytes)
         }
     }
@@ -372,7 +388,7 @@ final class MeshRouter {
     private func store(_ p: Packet, from: Link?) {
         guard p.type != .announce else { return }
         let entry = RelayEntry(p, expiresAt: now().addingTimeInterval(MeshProtocol.relayTTL))
-        if let ph = from?.peerHex { entry.deliveredTo.insert(ph) }
+        if let from { entry.deliveredTo.insert(from.id) }
         putRelay(p.messageIdHex, entry)
     }
 

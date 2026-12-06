@@ -335,7 +335,7 @@ test('future timestamps use the separate skew limit and reject values beyond it'
   assert.ok(!B.inbox.some((message) => message.text === 'beyond future skew'));
 });
 
-test('seen cache suppresses duplicates for 24 h and then expires', () => {
+test('seen cache suppresses duplicates; replays past the 96 h window are rejected', () => {
   const A = new MeshNode('A'), B = new MeshNode('B');
   MeshNode.link(A, B); MeshNode.settle();
   const now = Date.now();
@@ -360,9 +360,64 @@ test('seen cache suppresses duplicates for 24 h and then expires', () => {
   B.router.onReceive(linkFromA, bytes, now + R.SEEN_TTL_MS - 1);
   MeshNode.settle();
   assert.strictEqual(B.inbox.filter((message) => message.messageId.equals(messageId)).length, 1);
+  // Regression (v1.0.1 loophole): once the seen entry expires, the replayed frame
+  // is now rejected outright by the past-skew bound instead of redelivered.
   B.router.onReceive(linkFromA, bytes, now + R.SEEN_TTL_MS + 1);
   MeshNode.settle();
-  assert.strictEqual(B.inbox.filter((message) => message.messageId.equals(messageId)).length, 2);
+  assert.strictEqual(B.inbox.filter((message) => message.messageId.equals(messageId)).length, 1);
+});
+
+test('packets at or older than the past-skew bound are rejected', () => {
+  const A = new MeshNode('A'), B = new MeshNode('B');
+  MeshNode.link(A, B); MeshNode.settle();
+  const now = Date.now();
+  const linkFromA = B._links.find((link) => link.remote === A);
+  const build = (ts, text) => R.encode(R.buildPacket(A.router.identity, {
+    type: R.PacketType.MESSAGE, payload: Buffer.from(text), timestamp: BigInt(ts),
+  }));
+  // Fresh (unseen) message, aged to the last legal millisecond: accepted.
+  B.router.onReceive(linkFromA, build(now - R.MAX_PAST_SKEW_MS + 1, 'just inside'), now);
+  // Exactly at the bound and beyond: rejected (replay of a long-captured frame).
+  B.router.onReceive(linkFromA, build(now - R.MAX_PAST_SKEW_MS, 'exactly at bound'), now);
+  B.router.onReceive(linkFromA, build(now - R.MAX_PAST_SKEW_MS - 1, 'way too old'), now);
+  MeshNode.settle();
+  assert.ok(B.inbox.some((message) => message.text === 'just inside'));
+  assert.ok(!B.inbox.some((message) => message.text === 'exactly at bound'));
+  assert.ok(!B.inbox.some((message) => message.text === 'way too old'));
+});
+
+test('an ANNOUNCE cannot swap the key of a known node id (TOFU pin)', () => {
+  const A = new MeshNode('A'), B = new MeshNode('B');
+  MeshNode.link(A, B); MeshNode.settle();
+  const aHex = A.router.selfId.toString('hex');
+  // Simulate first-seen-wins: the peer table already maps A's id to another key
+  // (the outcome of a truncated-hash collision or a poisoned table).
+  const otherWire = R.generateIdentity().publicKeyWire;
+  const seeded = B.router.peers.get(aHex);
+  assert.ok(seeded, 'A is known after link setup');
+  seeded.publicKeyWire = otherWire;
+  // A re-announces its genuine key; B must refuse to overwrite the pinned key.
+  A.router.originate(A.router.announcePacket());
+  MeshNode.settle();
+  assert.deepStrictEqual(B.router.peers.get(aHex).publicKeyWire, otherWire);
+});
+
+test('peer hop count follows the latest ANNOUNCE, not the minimum', () => {
+  const A = new MeshNode('A'), B = new MeshNode('B');
+  MeshNode.link(A, B); MeshNode.settle();
+  const aHex = A.router.selfId.toString('hex');
+  assert.strictEqual(B.router.peers.get(aHex).hops, 1);
+  // A later ANNOUNCE with ttl 5 implies 3 hops via this sender; latest wins.
+  const late = R.buildPacket(A.router.identity, {
+    type: R.PacketType.ANNOUNCE, ttl: 5, payload: R.encodeAnnounce(A.router.identity, 'A'),
+  });
+  B.router.onReceive(B._links.find((link) => link.remote === A), R.encode(late));
+  MeshNode.settle();
+  assert.strictEqual(B.router.peers.get(aHex).hops, 3);
+  // …and a fresh direct ANNOUNCE moves it back to 1.
+  A.router.originate(A.router.announcePacket());
+  MeshNode.settle();
+  assert.strictEqual(B.router.peers.get(aHex).hops, 1);
 });
 
 test('live relay entry suppresses duplicates after the seen-cache lifetime expires', () => {

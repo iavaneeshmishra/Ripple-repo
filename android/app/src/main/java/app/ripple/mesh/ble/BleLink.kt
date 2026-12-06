@@ -8,6 +8,9 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 
+/** Cap on queued outbound packets per link (~64 × MAX_PACKET ≈ 260 KB worst case). */
+private const val MAX_OUTBOUND_PACKETS = 64
+
 /**
  * Common half of a BLE link: fragments outbound packets into frames and pushes
  * them through a single writer thread; reassembles inbound frames into packets.
@@ -32,7 +35,10 @@ abstract class BleLink(override val id: String, private val onPacket: (BleLink, 
     protected val log = EventLog.global
 
     private val reassembler = Reassembler()
-    private val outbound = LinkedBlockingQueue<ByteArray>()
+    // Bounded: a stalled link must not buffer relay traffic without limit
+    // (worst case ~64 × MAX_PACKET ≈ 260 KB per link). The mesh is lossy by
+    // design — flooding and store-and-forward cover drops.
+    private val outbound = LinkedBlockingQueue<ByteArray>(MAX_OUTBOUND_PACKETS)
     private val closed = AtomicBoolean(false)
     private val writer = Thread({ writerLoop() }, "ble-writer-$id").apply { isDaemon = true }
 
@@ -44,7 +50,9 @@ abstract class BleLink(override val id: String, private val onPacket: (BleLink, 
             log.w("link", "$id dropping packet: ${packetBytes.size} B cannot fit in $frameSize-byte frames")
             return
         }
-        outbound.offer(packetBytes)
+        if (!outbound.offer(packetBytes)) {
+            log.w("link", "$id outbound queue full; dropping packet (${packetBytes.size} B)")
+        }
     }
 
     /** Called by the subclass for every frame received from the radio. */

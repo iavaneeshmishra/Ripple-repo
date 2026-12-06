@@ -3,6 +3,28 @@
 All notable changes to Ripple are documented here.  Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Security
+
+- **Replay window closed** — the seen cache now outlives the 72 h relay-store
+  retention (`SEEN_TTL` 24 h → 96 h) and all routers reject timestamps at least
+  `MAX_PAST_SKEW` (96 h) old, so a captured frame can no longer be replayed
+  after its seen entry expires (Android, iOS, and the Node reference).
+- **Peer-table pinning** — an ANNOUNCE can no longer replace the public key of
+  a known node id (first-seen wins until key rotation lands in 2.0), and peer
+  hop counts follow the latest ANNOUNCE instead of a running minimum, closing a
+  spoofing vector for direct-neighbour status.
+- **Store-and-forward fairness** — relay-store delivery state is keyed by link
+  instead of peer id, so a link misidentified by a spoofed ANNOUNCE cannot
+  starve the real peer of its queued packets.
+- **On-curve validation** — Android now rejects imported P-256 points that are
+  not on the curve before they reach ECDSA/ECDH (iOS CryptoKit and Node
+  already did).
+- **Flood cap enabled** — the per-source broadcast/SOS inbound rate limit
+  (30 packets per source per minute) is now active in production on both
+  platforms; direct end-to-end messages are never throttled.
+
 ## [1.0.1] — 2026-11-24
 
 Android-only release (versionCode 2). The iOS app is not included in this release

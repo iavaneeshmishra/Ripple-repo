@@ -10,6 +10,7 @@ import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
+import java.security.spec.ECFieldFp
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.security.spec.ECPoint
@@ -49,7 +50,24 @@ object Crypto {
         if (wire.size != 65 || wire[0] != 0x04.toByte()) throw ProtocolException("bad public key wire form")
         val x = BigInteger(1, wire.copyOfRange(1, 33))
         val y = BigInteger(1, wire.copyOfRange(33, 65))
+        // Explicit on-curve validation: some Android providers accept the point
+        // into ECPublicKeySpec without checking, which would expose ECDH to
+        // invalid-curve attacks and leave ECDSA verification on a non-point.
+        if (!isOnP256(x, y)) throw ProtocolException("public key point not on P-256 curve")
         return KeyFactory.getInstance("EC").generatePublic(ECPublicKeySpec(ECPoint(x, y), p256Params))
+    }
+
+    /** y² ≡ x³ + a·x + b (mod p) with the P-256 parameters, plus range checks. */
+    private fun isOnP256(x: BigInteger, y: BigInteger): Boolean {
+        val field = p256Params.curve.field as? ECFieldFp ?: return false
+        val p = field.p
+        if (x.signum() <= 0 || y.signum() <= 0 || x >= p || y >= p) return false
+        val left = y.multiply(y).mod(p)
+        val right = x.multiply(x).mod(p).multiply(x)
+            .add(p256Params.curve.a.multiply(x))
+            .add(p256Params.curve.b)
+            .mod(p)
+        return left == right
     }
 
     // ---- ECDSA (raw r‖s, 64 bytes) -------------------------------------------------

@@ -143,25 +143,33 @@ Every node keeps:
 * `selfId`, identity key.
 * **Peer table**: `nodeId → (publicKey, name, lastSeen, lastHopCount)`.
 * **Seen cache**: `messageId → firstSeenAt`, bounded by `MAX_SEEN` (5 000
-  entries); entries expire after `SEEN_TTL` (24 h), with earlier eviction possible
-  when the entry cap is reached.
+  entries); entries expire after `SEEN_TTL` (96 h — deliberately longer than
+  `RELAY_TTL`, so a captured frame cannot be replayed after its seen entry
+  expires), with earlier eviction possible when the entry cap is reached.
 * **Relay store**: recently forwarded/originated packets `messageId → (bytes,
-  expiresAt, deliveredToPeers)`, bounded by `MAX_RELAY` (500 entries). An entry's
+  expiresAt, deliveredToLinks)`, bounded by `MAX_RELAY` (500 entries). An entry's
   expiry is at most `RELAY_TTL` (72 h) after first storage; capacity pressure may
-  evict it earlier.
+  evict it earlier. `deliveredToLinks` is keyed by link (not peer id) so a link
+  misidentified by a spoofed ANNOUNCE cannot starve the real peer of its queued
+  packets.
 * **Links**: currently connected BLE links, each tagged with the peer's `nodeId`
   once it has been learned.
 
 Algorithm on receiving `packet` from `link`:
 
 1. Decode; drop if malformed, version ≠ 1, `ttl` outside `0..MAX_TTL`, a MESSAGE
-   whose ENCRYPTED bit disagrees with its destination, payload > 4096, or timestamp
-   more than `MAX_FUTURE_SKEW` (24 h) in the future.
+   whose ENCRYPTED bit disagrees with its destination, payload > 4096, timestamp
+   more than `MAX_FUTURE_SKEW` (24 h) in the future, or timestamp at least
+   `MAX_PAST_SKEW` (96 h) in the past (replay of a long-captured frame).
 2. Expire seen-cache entries older than `SEEN_TTL`. If `messageId` is still in the
    seen cache or a live relay-store entry → drop. Otherwise add it to the seen cache.
 3. If type = ANNOUNCE → verify self-signature, update peer table with
-   `hops = MAX_TTL − ttl + 1`, tag `link.peerNodeId` if this is the first
-   packet on the link.
+   `hops = MAX_TTL − ttl + 1` (the latest observed value, never a running
+   minimum), tag `link.peerNodeId` if this is the first packet on the link.
+   If `nodeId` already maps to a **different** public key, refuse the peer-table
+   update and keep the first-seen key (v1 has no key rotation; a conflicting
+   ANNOUNCE is a truncated-hash collision or a poisoned table), but still relay
+   the ANNOUNCE.
 4. If `destination ∈ {selfId, Broadcast}` → verify signature against peer table
    (unknown source ⇒ mark *unverified*; direct messages from unknown sources are
    dropped), decrypt if needed, deliver to the app, and if it was a direct
@@ -173,7 +181,7 @@ On a **new link** becoming ready:
 
 1. Send our ANNOUNCE (ttl = MAX_TTL).
 2. Once the peer's ANNOUNCE arrives (so we know its `nodeId`), replay every
-   relay-store packet not yet delivered to that peer whose destination is the
+   relay-store packet not yet delivered **on that link** whose destination is the
    peer, Broadcast, or unknown to us — this is the store-and-forward step.
 3. If we already hold a live link to the same `nodeId`, the node with the
    **lexicographically larger** `nodeId` closes the *newer* duplicate.
@@ -257,8 +265,9 @@ single-fragment packet still carries the 4-byte header with `index = 0, total = 
 | `MAX_NAME_BYTES`  | 64                   |
 | `HKDF_INFO`       | `"ripple/v1/msg"`    |
 | `MAX_SEEN`        | 5,000 entries        |   (per-node capacity)
-| `SEEN_TTL`        | 24 h                 |   (duplicate suppression)
+| `SEEN_TTL`        | 96 h                 |   (duplicate suppression; must exceed `RELAY_TTL`)
 | `MAX_FUTURE_SKEW` | 24 h                 |   (accepted timestamp tolerance)
+| `MAX_PAST_SKEW`   | 96 h                 |   (older timestamps are rejected as replays)
 | `MAX_RELAY`       | 500 entries          |   (per-node capacity)
 | `RELAY_TTL`       | 72 h                 |   (maximum retention age)
 | `REASSEMBLY_TTL`  | 10 s                 |

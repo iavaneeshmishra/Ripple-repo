@@ -139,6 +139,8 @@ class MeshService : LifecycleService(), RouterListener {
 
         val identity = IdentityStore.load(this)
         router = MeshRouter(identity, "Ripple ${identity.nodeId.short}", this)
+        // Per-source broadcast/SOS flood cap (direct E2E is never throttled).
+        router.setInboundRateLimit(30, 60_000L)
         Log.i(TAG, "identity ${identity.nodeId.display}")
         eventLog.i("service", "started; node ${identity.nodeId.display}; Android ${Build.VERSION.SDK_INT}; ${Build.MANUFACTURER} ${Build.MODEL}")
 
