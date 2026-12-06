@@ -78,8 +78,10 @@ verifies the final release notes and exact remote asset list.
   file are never attached to the public release.
 
 A rerun may replace assets only on a draft stable release; the workflow refuses
-to alter an already-published stable release. A prerelease tag creates a
-prerelease, or updates an existing draft/prerelease. A manual dispatch is
+to alter an already-published stable release. A prerelease tag creates a draft
+prerelease, uploads and verifies its four assets, and only then publishes it
+(immutable releases reject asset changes once published), or updates an
+existing draft/prerelease. A manual dispatch is
 restricted to `master`, builds workflow artifacts, and never creates or updates
 a GitHub Release. Keep all build artifacts, store records, and notes tied to the
 same tag and commit SHA. Run `node tools/release/test.js` to exercise the signed,
